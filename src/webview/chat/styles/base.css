@@ -849,6 +849,7 @@ kbd {
 .prompt-tip {
   position: absolute;
   right: 18px;
+  width: max-content;
   max-width: min(320px, 60vw);
   transform: translateY(-50%);
   padding: 5px 9px;
@@ -863,8 +864,133 @@ kbd {
   overflow-wrap: anywhere;
   pointer-events: none;
 }
+/* A fork made here (or this chat's start, in a fork): a triangle pointing into the chat. */
+.prompt-fork {
+  position: absolute;
+  left: 50%;
+  width: 9px;
+  height: 10px;
+  margin: -5px 0 0 -4.5px;
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--c-orange) 75%, var(--fg-muted));
+  clip-path: polygon(100% 0, 100% 100%, 0 50%);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 0.12s ease, background 0.12s ease;
+}
+.prompt-fork::before {
+  content: '';
+  position: absolute;
+  inset: -5px;
+}
+.prompt-fork:hover,
+.prompt-fork:focus-visible {
+  transform: scale(1.4);
+  background: var(--c-orange);
+  outline: none;
+}
+/* Several marks too close to tell apart: one numbered marker that lists them. */
+.prompt-cluster {
+  position: absolute;
+  left: 50%;
+  min-width: 13px;
+  height: 13px;
+  padding: 0 3px;
+  transform: translate(-50%, -50%);
+  border: 1px solid color-mix(in srgb, var(--fg-muted) 55%, transparent);
+  border-radius: 7px;
+  background: var(--vscode-editor-background, var(--menu-bg));
+  color: var(--fg-muted);
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+.prompt-cluster.has-fork {
+  border-color: color-mix(in srgb, var(--c-orange) 70%, transparent);
+}
+.prompt-cluster:hover,
+.prompt-cluster:focus-visible,
+.prompt-cluster.is-open {
+  border-color: var(--fg);
+  color: var(--fg);
+  outline: none;
+}
+.prompt-cluster.is-active {
+  border-color: var(--c-orange);
+  color: var(--c-orange);
+}
+.rail-list {
+  position: absolute;
+  right: 18px;
+  width: max-content;
+  min-width: 180px;
+  max-width: min(320px, 60vw);
+  max-height: min(280px, 60vh);
+  overflow-y: auto;
+  transform: translateY(-50%);
+  padding: 4px;
+  border: 1px solid var(--menu-border);
+  border-radius: var(--radius-m);
+  background: var(--menu-bg);
+  color: var(--menu-fg);
+  box-shadow: 0 2px 10px var(--shadow);
+  pointer-events: auto;
+}
+.rail-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+.rail-row:hover,
+.rail-row:focus-visible {
+  background: var(--vscode-list-hoverBackground);
+  outline: none;
+}
+.rail-row-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rail-row-dot,
+.rail-row-fork {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fg-muted) 70%, transparent);
+}
+.rail-row.is-active .rail-row-dot {
+  background: var(--c-orange);
+}
+.rail-row-fork {
+  width: 8px;
+  height: 9px;
+  border-radius: 0;
+  background: var(--c-orange);
+  clip-path: polygon(100% 0, 100% 100%, 0 50%);
+}
 @media (prefers-reduced-motion: reduce) {
-  .prompt-dot {
+  .prompt-dot,
+  .prompt-fork,
+  .prompt-cluster {
     transition: none;
   }
 }

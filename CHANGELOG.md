@@ -2,8 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Forks show as triangles on the chat's scroll rail, next to the dots for your messages.
+
 ### Changed
 
+- On long chats, dots on the scroll rail that would overlap merge into one numbered marker. Hover it to list those messages and click one to jump there.
 - Notices about model and effort changes and forks stay in a chat after you close and reopen it. Forking a reply also adds a "Forked to …" note under that reply in the original chat.
 
 ### Fixed
