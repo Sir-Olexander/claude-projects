@@ -737,6 +737,61 @@ describe('ManagedSession: a session that entered a git worktree', () => {
   });
 });
 
+describe('ManagedSession: context use after compacting', () => {
+  it('shrinks the context circle when /compact finishes', async () => {
+    const { s } = newSession();
+    await s.send('hello');
+    await waitFor(() => s.getState().items.some((i) => i.kind === 'text' && i.text === 'Echo: hello'));
+    await waitFor(() => s.getState().contextUsage?.usedTokens === 1030 && s.getState().status === 'idle');
+    await s.send('/compact');
+    await waitFor(() => s.getState().contextUsage?.usedTokens === 12000);
+    expect(s.getState().contextUsage).toMatchObject({ usedTokens: 12000, maxTokens: 200000, percent: 6 });
+  });
+
+  it("asks Claude for the size when the compaction didn't say", async () => {
+    process.env.FAKE_COMPACT_NO_POST = '1';
+    try {
+      const { s } = newSession();
+      await s.send('hello');
+      await waitFor(() => s.getState().contextUsage?.usedTokens === 1030 && s.getState().status === 'idle');
+      await s.send('/compact');
+      await waitFor(() => s.getState().contextUsage?.usedTokens === 9000);
+    } finally {
+      delete process.env.FAKE_COMPACT_NO_POST;
+    }
+  });
+
+  it('shows the size after compacting when a saved session ends with a compaction', async () => {
+    const home = tempDir();
+    const prev = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = home;
+    try {
+      const cwd = tempDir();
+      const sessionId = '44444444-4444-4444-4444-444444444444';
+      const file = transcriptPathFor(cwd, sessionId);
+      mkdirSync(dirname(file), { recursive: true });
+      const t = '2026-11-18T10:00:00.000Z';
+      writeFileSync(
+        file,
+        [
+          { type: 'user', uuid: 'u1', parentUuid: null, sessionId, cwd, timestamp: t, message: { role: 'user', content: 'Build it' } },
+          { type: 'assistant', uuid: 'a1', parentUuid: 'u1', sessionId, cwd, timestamp: t, message: { id: 'm1', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Done' }], usage: { input_tokens: 10, cache_read_input_tokens: 150000, output_tokens: 90 } } },
+          { type: 'system', subtype: 'compact_boundary', uuid: 'c1', parentUuid: 'a1', sessionId, timestamp: t, content: 'Conversation compacted', compactMetadata: { trigger: 'manual', preTokens: 150100, postTokens: 14949 } },
+        ]
+          .map((l) => JSON.stringify(l))
+          .join('\n') + '\n',
+      );
+      const s = new ManagedSession({ cwd, projectName: 'T', sessionId }, services());
+      sessions.push(s);
+      await s.ensureHistory();
+      expect(s.getState().contextUsage?.usedTokens).toBe(14949);
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = prev;
+    }
+  });
+});
+
 describe('fork names', () => {
   it('adds (fork), then numbers further forks, without stacking suffixes', () => {
     expect(forkTitle('Fix login', [])).toBe('Fix login (fork)');

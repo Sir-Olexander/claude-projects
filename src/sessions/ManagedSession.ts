@@ -1536,10 +1536,15 @@ export class ManagedSession {
         if (m.compact_result === 'failed') this.builder.addSystem('error', `Compaction failed${m.compact_error ? `: ${String(m.compact_error)}` : ''}`);
         break;
       }
-      case 'compact_boundary':
+      case 'compact_boundary': {
         this.builder.addSystem('info', 'Conversation compacted', 'compact');
+        const post = (m.compact_metadata as { post_tokens?: unknown } | undefined)?.post_tokens;
+        this.builder.noteCompaction(post);
+        if (this.builder.lastUsage) this.updateContextUsage();
+        else void this.refreshContextUsage();
         this.scheduleFlush();
         break;
+      }
       case 'api_retry': {
         const attempt = typeof m.attempt === 'number' ? m.attempt : undefined;
         const max = typeof m.max_retries === 'number' ? m.max_retries : undefined;
@@ -1637,6 +1642,22 @@ export class ManagedSession {
       this.queued.splice(i, 1);
       this.builder.patch<UserItem>(id, { queued: undefined });
       this.builder.moveToEnd(id);
+    }
+  }
+
+  /** Asks Claude how full the context is (after a compaction that didn't say). */
+  private async refreshContextUsage(): Promise<void> {
+    const proc = this.liveProcess;
+    if (!proc) return;
+    try {
+      const r = await proc.request<{ totalTokens?: number; maxTokens?: number }>({ subtype: 'get_context_usage', detail: 'summary' }, 15_000);
+      if (typeof r.totalTokens !== 'number' || this.proc !== proc) return;
+      this.builder.noteCompaction(r.totalTokens);
+      if (typeof r.maxTokens === 'number' && r.maxTokens > 0) this.contextWindow = r.maxTokens;
+      this.updateContextUsage();
+      this.flush();
+    } catch (err) {
+      this.log.debug(`get_context_usage failed: ${errorMessage(err)}`);
     }
   }
 

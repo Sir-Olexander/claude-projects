@@ -491,6 +491,14 @@ export class ChatBuilder {
     this.lastRetryId = this.addSystem('warning', text, 'retry').id;
   }
 
+  /**
+   * The conversation was compacted: the last reply's usage no longer says how
+   * full the context is. `postTokens` is its size after compacting, when known.
+   */
+  noteCompaction(postTokens: unknown): void {
+    this.lastUsage = typeof postTokens === 'number' && postTokens > 0 ? { input_tokens: postTokens, output_tokens: 0 } : undefined;
+  }
+
   addTurnEnd(opts: { durationMs?: number; isError: boolean; errorText?: string; id?: string }): void {
     this.lastRetryId = undefined;
     this.upsert({ kind: 'turn-end', id: opts.id ?? randomUUID(), durationMs: opts.durationMs, isError: opts.isError, errorText: opts.errorText });

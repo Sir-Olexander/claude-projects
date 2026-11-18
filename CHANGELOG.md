@@ -5,6 +5,7 @@
 ### Fixed
 
 - Slash commands you send (like `/compact`) show their name once instead of twice.
+- The context circle shrinks right after `/compact` (or an automatic compaction), and shows the right size when you reopen a compacted session.
 
 ## 1.0.1 (2026-11-18)
 
