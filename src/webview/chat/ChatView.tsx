@@ -7,6 +7,7 @@ import { CopyMenu } from './components/CopyMenu';
 import { Composer } from './components/Composer';
 import { MessageList } from './components/MessageList';
 import { PendingArea } from './components/PendingCard';
+import { SidePanel } from './components/SidePanel';
 import { Icon } from './components/ui';
 
 /** Width under which a chat drops paddings and the header title. */
@@ -200,6 +201,8 @@ function ChatApp({ chat, active }: { chat: ChatInstance; active: boolean }) {
       <Header state={state} />
       <Banners state={state} />
       <CopyMenu />
+      <div class={`chat-body${state.side?.open ? ' has-side' : ''}`}>
+      <div class="chat-col">
       <div class="main">
         <MessageList state={state} contentVersion={store.contentVersion} empty={showEmpty ? <EmptyState state={state} /> : null} onSeen={postSeen} />
       </div>
@@ -214,6 +217,9 @@ function ChatApp({ chat, active }: { chat: ChatInstance; active: boolean }) {
             <Composer state={state} />
           </div>
         </div>
+      </div>
+      </div>
+      {state.side?.open ? <SidePanel side={state.side} /> : null}
       </div>
     </div>
   );

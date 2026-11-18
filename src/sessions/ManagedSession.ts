@@ -33,6 +33,7 @@ import type {
   PromptPreset,
   RemoteControlView,
   SharedEnvView,
+  SideThreadView,
   SystemItem,
   RunningAgentView,
   ImageAttachment,
@@ -184,10 +185,12 @@ export class ManagedSession {
   private bookmarks: StoredBookmark[] = [];
   /** Notices kept with this session (see StoredNotice). */
   private notices: StoredNotice[] = [];
+  /** Side questions (/btw) asked in this chat; kept while the chat is open. */
+  private side: SideThreadView = { open: false, entries: [] };
   private resolvedModel: string | undefined;
   private models: ModelOption[] = [];
   private modelInfos: ModelInfo[] = [];
-  private commands: SlashCommandInfo[] = [];
+  private commands: SlashCommandInfo[] = [BTW_COMMAND];
   private readonly pending = new Map<string, PendingEntry>();
   contextUsage: ContextUsageView | undefined;
   private contextWindow: number | undefined;
@@ -392,7 +395,7 @@ export class ManagedSession {
     else if (wasWorktree) this.isWorktree = false;
     // The branch is the one the transcript records (read with the history).
     this.branch = undefined;
-    this.patchUi({ cwd, isWorktree: this.isWorktree, branch: undefined });
+    this.patchUi({ cwd, isWorktree: this.isWorktree, branch: null });
     this._onDidChange.fire();
   }
 
@@ -498,6 +501,7 @@ export class ManagedSession {
       historyTruncated: snap.truncated,
       allowBypass: settings.allowBypass,
       canAttachImages: true,
+      side: this.side,
     };
   }
 
@@ -609,6 +613,13 @@ export class ManagedSession {
   async send(text: string, images: ImageAttachment[] = []): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed && !images.length) return;
+    const btw = /^\/btw(?:\s+([\s\S]*))?$/.exec(trimmed);
+    if (btw && !images.length) {
+      const question = btw[1]?.trim();
+      if (question) await this.askSide(question);
+      else this.setSideOpen(true);
+      return;
+    }
     await this.ensureHistory();
     this.lastActivityAt = Date.now();
     this.unread = false;
@@ -657,6 +668,63 @@ export class ManagedSession {
     }
     this.patchUi({ autoContinue: on, limit: this.limitStop });
     this._onDidChange.fire();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Side questions (/btw)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Asks Claude a side question about the conversation: answered without
+   * tools, and neither the question nor the answer joins the conversation.
+   * Earlier side questions of this chat go along so follow-ups make sense.
+   */
+  async askSide(question: string): Promise<void> {
+    const q = question.trim();
+    if (!q) return;
+    if (this.side.entries.some((e) => e.pending)) return;
+    const id = randomUUID();
+    const history = this.side.entries.filter((e) => e.answer).map((e) => ({ question: e.question, response: e.answer! }));
+    this.setSide({ open: true, entries: [...this.side.entries, { id, question: q, pending: true }] });
+    this.lastActivityAt = Date.now();
+    const answer = (patch: Partial<SideThreadView['entries'][number]>) =>
+      this.setSide({ ...this.side, entries: this.side.entries.map((e) => (e.id === id ? { ...e, pending: undefined, ...patch } : e)) });
+    if (this.isNew && !this.proc) {
+      answer({ error: 'Send a message first: a side question is about the conversation so far.' });
+      return;
+    }
+    await this.ensureHistory();
+    const proc = await this.ensureProcess();
+    if (!proc) {
+      answer({ error: this.error ?? 'Claude could not be started.' });
+      return;
+    }
+    try {
+      const r = await proc.request<{ response?: string | null; refusal_fallback?: { fallback_model?: string } }>(
+        { subtype: 'side_question', question: q, ...(history.length ? { history } : {}) },
+        SIDE_QUESTION_TIMEOUT_MS,
+      );
+      if (typeof r.response !== 'string' || !r.response.trim()) answer({ error: "Claude didn't answer this one." });
+      else answer({ answer: r.response, notice: r.refusal_fallback?.fallback_model ? `Answered by ${prettyModelName(r.refusal_fallback.fallback_model)}` : undefined });
+    } catch (err) {
+      answer({ error: errorMessage(err) });
+    }
+  }
+
+  setSideOpen(open: boolean): void {
+    if (this.side.open === open) return;
+    this.setSide({ ...this.side, open });
+  }
+
+  /** Forgets the side questions (one that is being answered stays). */
+  clearSide(): void {
+    this.setSide({ ...this.side, entries: this.side.entries.filter((e) => e.pending) });
+  }
+
+  private setSide(side: SideThreadView): void {
+    this.side = side;
+    this.patchUi({ side });
+    this.flush();
   }
 
   /** Adds a notice that stays with the session (shown again when it's reopened). */
@@ -1373,6 +1441,8 @@ export class ManagedSession {
 
   private setCommands(commands: SlashCommand[], patch = true): void {
     this.commands = commands.map((c) => ({ name: c.name.replace(/^\//, ''), description: c.description, argumentHint: c.argumentHint }));
+    // Answered here (side panel), so offered even when Claude doesn't list it.
+    if (!this.commands.some((c) => c.name === 'btw')) this.commands.push(BTW_COMMAND);
     if (patch) this.patchUi({ slashCommands: this.commands });
   }
 
@@ -1546,6 +1616,7 @@ export class ManagedSession {
         if (Array.isArray(m.slash_commands) && m.slash_commands.length) {
           const known = new Map(this.commands.map((c) => [c.name, c]));
           const merged = m.slash_commands.map((n) => known.get(n.replace(/^\//, '')) ?? { name: n.replace(/^\//, '') });
+          if (!merged.some((c) => c.name === 'btw')) merged.push(BTW_COMMAND);
           this.commands = merged;
           this.patchUi({ slashCommands: merged });
         }
@@ -1888,6 +1959,11 @@ export function forkTitle(title: string, taken: readonly string[]): string {
   if (!used.has(`${base} (fork)`)) return `${base} (fork)`;
   for (let n = 2; ; n++) if (!used.has(`${base} (fork ${n})`)) return `${base} (fork ${n})`;
 }
+
+const BTW_COMMAND = { name: 'btw', description: 'Ask a side question without adding it to the conversation', argumentHint: '<question>' };
+
+/** Longest wait for a side question's answer. */
+const SIDE_QUESTION_TIMEOUT_MS = 180_000;
 
 const EFFORT_NAMES: Record<EffortLevel, string> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'extra high', max: 'max' };
 

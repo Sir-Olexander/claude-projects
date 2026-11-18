@@ -851,6 +851,46 @@ describe('ManagedSession: notices kept after closing', () => {
   });
 });
 
+describe('ManagedSession: side questions (/btw)', () => {
+  it('answers /btw in the side panel, keeps it out of the conversation, and sends earlier ones along', async () => {
+    const log = join(tempDir(), 'side.jsonl');
+    process.env.FAKE_SIDE_LOG = log;
+    try {
+      const { s } = newSession();
+      await s.send('hello');
+      await waitFor(() => s.getState().status === 'idle' && s.getState().items.some((i) => i.kind === 'text' && i.text === 'Echo: hello'));
+      const before = s.getState().items.length;
+
+      await s.send('/btw what did we just do?');
+      expect(s.getState().side).toMatchObject({ open: true, entries: [{ question: 'what did we just do?', answer: 'Side answer: what did we just do?' }] });
+      expect(s.getState().items.length).toBe(before);
+
+      await s.askSide('and why?');
+      const asked = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      expect(asked[1]).toEqual({ question: 'and why?', history: [{ question: 'what did we just do?', response: 'Side answer: what did we just do?' }] });
+
+      await s.askSide('please fail');
+      expect(s.getState().side?.entries[2]).toMatchObject({ question: 'please fail', error: expect.stringMatching(/failed/) });
+
+      s.clearSide();
+      s.setSideOpen(false);
+      expect(s.getState().side).toEqual({ open: false, entries: [] });
+      expect(s.getState().slashCommands.some((c) => c.name === 'btw')).toBe(true);
+    } finally {
+      delete process.env.FAKE_SIDE_LOG;
+    }
+  });
+
+  it('just opens the panel for a bare /btw, and asks for a first message in a new chat', async () => {
+    const { s } = newSession();
+    await s.send('/btw');
+    expect(s.getState().side).toEqual({ open: true, entries: [] });
+    expect(s.getState().items).toHaveLength(0);
+    await s.askSide('anything?');
+    expect(s.getState().side?.entries[0]).toMatchObject({ error: expect.stringMatching(/Send a message first/) });
+  });
+});
+
 describe('fork names', () => {
   it('adds (fork), then numbers further forks, without stacking suffixes', () => {
     expect(forkTitle('Fix login', [])).toBe('Fix login (fork)');

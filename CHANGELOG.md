@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Side questions**: type `/btw <question>` to ask Claude about the conversation in a panel beside the chat, without adding the question or answer to it. Follow-ups go in the panel's own box. Esc closes the panel, and a button in the chat header brings it back.
 - Forks show as triangles on the chat's scroll rail, next to the dots for your messages.
 
 ### Changed

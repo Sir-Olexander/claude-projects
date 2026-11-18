@@ -393,6 +393,26 @@ export interface ChatState {
   allowBypass: boolean;
   /** Whether an image can be attached (always true for now, kept for future CLIs). */
   canAttachImages: boolean;
+  /** Side questions (/btw): asked about the conversation without adding to it. */
+  side?: SideThreadView;
+}
+
+/** The side-question panel of a chat. */
+export interface SideThreadView {
+  open: boolean;
+  entries: SideEntryView[];
+}
+
+export interface SideEntryView {
+  id: string;
+  question: string;
+  /** Claude's answer (Markdown), once it came. */
+  answer?: string;
+  /** Set while Claude is answering. */
+  pending?: boolean;
+  error?: string;
+  /** e.g. the answer came from a fallback model. */
+  notice?: string;
 }
 
 /**
@@ -527,7 +547,11 @@ export type ChatToExtMessage =
   /** The user saw the latest output (clears the "unread" attention state). */
   | { type: 'seen' }
   /** Ask the extension to include the full (untruncated) history. */
-  | { type: 'load-full-history' };
+  | { type: 'load-full-history' }
+  /** Ask a side question (/btw): answered from the conversation, not added to it. */
+  | { type: 'side-question'; question: string }
+  | { type: 'side-open'; open: boolean }
+  | { type: 'side-clear' };
 
 // ---------------------------------------------------------------------------
 // Dashboard
