@@ -15,6 +15,7 @@ import { expandHome } from '../util/paths';
 import { ManagedSession, asEffort, type AttentionReason, type ManagedSessionInit, type ProbedDefaults, type SessionServices, type SessionSettings } from './ManagedSession';
 import { ClaudeProcess } from '../claude/ClaudeProcess';
 import type { BookmarkStore, StoredBookmark } from './bookmarks';
+import type { NoticeStore, StoredNotice } from './notices';
 import { sourceOf } from './sources';
 
 export interface SessionManagerDeps {
@@ -37,6 +38,8 @@ export class SessionManager implements vscode.Disposable {
   private readonly services: SessionServices;
   /** Message bookmarks of every session (shared by all windows through global state). */
   readonly bookmarkStore: BookmarkStore & { all(): Record<string, StoredBookmark[]> };
+  /** Notices chats added themselves (model, effort, forks), by session. */
+  readonly noticeStore: NoticeStore;
   private readonly sharedInit: { models?: ModelInfo[]; commands?: SlashCommand[] };
   private cliPath: Promise<string | undefined> | undefined;
   private pathEnv: Promise<string> | undefined;
@@ -52,6 +55,7 @@ export class SessionManager implements vscode.Disposable {
     const imageCache = new ImageCache(join(context.globalStorageUri.fsPath, 'images'));
     this.sharedInit = context.globalState.get<{ models?: ModelInfo[]; commands?: SlashCommand[] }>('claudeProjects.sharedInit', {});
     this.bookmarkStore = globalStateBookmarks(context);
+    this.noticeStore = globalStateNotices(context);
     this.services = {
       log,
       getCliPath: () => this.getCliPath(),
@@ -77,6 +81,7 @@ export class SessionManager implements vscode.Disposable {
       rememberTitle: (sessionId, title) => index.rememberTitle(sessionId, title),
       rememberedTitle: (sessionId) => index.rememberedTitle(sessionId),
       bookmarks: this.bookmarkStore,
+      notices: this.noticeStore,
       probeDefaults: (cwd) => this.probeDefaults(cwd),
       globalEnv: () => readGlobalEnv(globalEnvPath()),
       sharedEnvChoice: {
@@ -352,6 +357,28 @@ interface SavedAutoContinue {
   owner?: string;
   /** Last time the owner confirmed it (epoch ms). */
   beat: number;
+}
+
+const NOTICES_KEY = 'claudeProjects.notices';
+/** Sessions whose notices are kept; the ones untouched longest are dropped first. */
+const MAX_NOTICE_SESSIONS = 300;
+
+function globalStateNotices(context: vscode.ExtensionContext): NoticeStore {
+  const all = () => context.globalState.get<Record<string, StoredNotice[]>>(NOTICES_KEY, {});
+  return {
+    load: (sessionId) => [...(all()[sessionId] ?? [])],
+    save: (sessionId, list) => {
+      const next = { ...all() };
+      delete next[sessionId];
+      if (list.length) next[sessionId] = list;
+      const ids = Object.keys(next);
+      if (ids.length > MAX_NOTICE_SESSIONS) {
+        const last = (id: string) => Math.max(0, ...next[id].map((n) => n.at));
+        for (const id of ids.sort((a, b) => last(a) - last(b)).slice(0, ids.length - MAX_NOTICE_SESSIONS)) delete next[id];
+      }
+      void context.globalState.update(NOTICES_KEY, next);
+    },
+  };
 }
 
 function globalStateBookmarks(context: vscode.ExtensionContext): BookmarkStore & { all(): Record<string, StoredBookmark[]> } {

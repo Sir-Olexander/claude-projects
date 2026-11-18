@@ -8,6 +8,7 @@ import { ManagedSession, forkTitle, type SessionServices } from '../../src/sessi
 import type { ExtToChatMessage, ToolItem, UserItem } from '../../src/shared/protocol';
 import { silentLogger } from '../../src/util/log';
 import type { StoredBookmark } from '../../src/sessions/bookmarks';
+import type { StoredNotice } from '../../src/sessions/notices';
 
 const FAKE = join(__dirname, '..', 'fixtures', 'fake-claude.mjs');
 
@@ -785,6 +786,64 @@ describe('ManagedSession: context use after compacting', () => {
       sessions.push(s);
       await s.ensureHistory();
       expect(s.getState().contextUsage?.usedTokens).toBe(14949);
+    } finally {
+      if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = prev;
+    }
+  });
+});
+
+describe('ManagedSession: notices kept after closing', () => {
+  function memoryNotices() {
+    const m = new Map<string, StoredNotice[]>();
+    return { load: (id: string) => [...(m.get(id) ?? [])], save: (id: string, l: StoredNotice[]) => void m.set(id, l), map: m };
+  }
+
+  it('shows effort changes and forks again when the session is reopened', async () => {
+    const home = tempDir();
+    const prev = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = home;
+    try {
+      const cwd = tempDir();
+      const sessionId = '33333333-3333-3333-3333-333333333333';
+      const file = transcriptPathFor(cwd, sessionId);
+      mkdirSync(dirname(file), { recursive: true });
+      const t = '2026-11-18T10:00:00.000Z';
+      const e = (o: object) => ({ sessionId, cwd, timestamp: t, ...o });
+      writeFileSync(
+        file,
+        [
+          e({ type: 'user', uuid: 'u1', parentUuid: null, message: { role: 'user', content: 'First question' } }),
+          e({ type: 'assistant', uuid: 'a1', parentUuid: 'u1', apiBlockIndex: 0, message: { id: 'm1', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'First answer' }] } }),
+          e({ type: 'user', uuid: 'u2', parentUuid: 'a1', message: { role: 'user', content: 'Second question' } }),
+          e({ type: 'assistant', uuid: 'a2', parentUuid: 'u2', apiBlockIndex: 0, message: { id: 'm2', role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: 'Second answer' }] } }),
+        ]
+          .map((l) => JSON.stringify(l))
+          .join('\n') + '\n',
+      );
+      const notices = memoryNotices();
+      const open = () => {
+        const s = new ManagedSession({ cwd, projectName: 'T', sessionId }, services({ notices }));
+        sessions.push(s);
+        return s;
+      };
+      const first = open();
+      await first.ensureHistory();
+      const firstAnswer = first.getState().items.find((i) => i.kind === 'text' && i.text === 'First answer')!;
+      first.noteForkedTo(firstAnswer.id, 'Original (fork)');
+      await first.send('/compact');
+      await waitFor(() => first.getState().status === 'idle' && first.liveProcess !== undefined);
+      await first.setEffort('max');
+      const texts = (s: ManagedSession) => s.getState().items.map((i) => (i.kind === 'system' ? `[${i.text}]` : 'text' in i ? i.text : i.kind));
+      expect(texts(first)).toContain('[Effort set to max]');
+      await first.stopProcess();
+
+      const again = open();
+      sessions.splice(sessions.indexOf(first), 1);
+      await again.ensureHistory();
+      const shown = texts(again);
+      expect(shown.slice(0, 4)).toEqual(['First question', 'First answer', '[Forked to "Original (fork)"]', 'Second question']);
+      expect(shown).toContain('[Effort set to max]');
     } finally {
       if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
       else process.env.CLAUDE_CONFIG_DIR = prev;

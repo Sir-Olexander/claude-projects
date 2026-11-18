@@ -33,6 +33,7 @@ import type {
   PromptPreset,
   RemoteControlView,
   SharedEnvView,
+  SystemItem,
   RunningAgentView,
   ImageAttachment,
   LimitStopView,
@@ -51,6 +52,7 @@ import { ChatBuilder } from './chatBuilder';
 import { DENY_MESSAGE, denyWithFeedback, permissionOptions, sanitizeDisplay } from './permissionText';
 import { fieldsFromSchema, normalizeElicitation, validateElicitation, type ElicitationValue } from './elicitation';
 import { bookmarkFor, resolveBookmarks, toViews, type BookmarkStore, type StoredBookmark } from './bookmarks';
+import { MAX_NOTICES, anchorFor, placeNotices, type NoticeStore, type StoredNotice } from './notices';
 import { clip, describeToolActivity, prettyModelName } from './toolText';
 import { isLimitMessage, parseLimitReset } from './usageLimit';
 import { globalEnvPrompt, type GlobalEnv } from './globalEnv';
@@ -92,6 +94,8 @@ export interface SessionServices {
   findTranscript?(sessionId: string): { filePath: string; cwd?: string } | undefined;
   /** Persisted message bookmarks. */
   bookmarks: BookmarkStore;
+  /** Notices the chat added itself (model, effort, forks), kept per session. */
+  notices?: NoticeStore;
   /**
    * The model and effort Claude Code would use in `cwd` (from its settings),
    * asked from a short-lived CLI process; lets the chat show them before the
@@ -178,6 +182,8 @@ export class ManagedSession {
   /** Effort to start the process with ('default' = no --effort flag). */
   private effortChoice: EffortLevel | 'default' | undefined;
   private bookmarks: StoredBookmark[] = [];
+  /** Notices kept with this session (see StoredNotice). */
+  private notices: StoredNotice[] = [];
   private resolvedModel: string | undefined;
   private models: ModelOption[] = [];
   private modelInfos: ModelInfo[] = [];
@@ -304,6 +310,7 @@ export class ManagedSession {
     }
     this.builder = new ChatBuilder(services.imageSink);
     this.bookmarks = services.bookmarks.load(this.sessionId);
+    this.notices = services.notices?.load(this.sessionId) ?? [];
     this.sharedEnvChoice = init.sharedEnv ?? services.sharedEnvChoice?.load(this.sessionId) ?? [];
     if (init.sharedEnv?.length) services.sharedEnvChoice?.save(this.sessionId, this.sharedEnvChoice);
     this.applySharedInit();
@@ -423,6 +430,7 @@ export class ManagedSession {
     }
     if (info) {
       this.hasTranscript = true;
+      placeNotices(builder, this.notices);
       // Keep anything that happened while we were loading.
       for (const it of this.builder.items) builder.upsert(it);
       this.builder = builder;
@@ -651,6 +659,28 @@ export class ManagedSession {
     this._onDidChange.fire();
   }
 
+  /** Adds a notice that stays with the session (shown again when it's reopened). */
+  private keepNotice(level: SystemItem['level'], text: string, tag: SystemItem['tag']): void {
+    const after = anchorFor(this.builder.items, new Set(this.notices.map((n) => n.id)));
+    this.recordNotice(this.builder.addSystem(level, text, tag), after);
+  }
+
+  private recordNotice(item: SystemItem, after: string | undefined): void {
+    const notice: StoredNotice = { id: item.id, level: item.level, text: item.text, tag: item.tag, after, at: item.timestamp ?? Date.now() };
+    this.notices = [...this.notices.filter((n) => n.id !== item.id), notice].slice(-MAX_NOTICES);
+    this.services.notices?.save(this.sessionId, this.notices);
+  }
+
+  /** A fork was made from one of this session's replies: say so under that reply. */
+  noteForkedTo(itemId: string, title: string): void {
+    if (this.builder.indexOf(itemId) < 0) return;
+    const item: SystemItem = { kind: 'system', id: `forked-to:${randomUUID()}`, level: 'info', text: `Forked to "${clip(title, 60)}"`, tag: 'forked', timestamp: Date.now() };
+    this.recordNotice(item, itemId);
+    placeNotices(this.builder, this.notices);
+    // Inserted mid-conversation: the panel needs the whole list again.
+    this._onUiMessage.fire({ type: 'state', state: this.getState() });
+  }
+
   /** Where a fork would start from a reply: its transcript uuid, if the reply is in the main conversation. */
   forkPoint(itemId: string): ForkSource | undefined {
     const item = this.builder.get(itemId);
@@ -711,7 +741,9 @@ export class ManagedSession {
     }
     // Nothing is running in a fork that hasn't started yet.
     builder.settleOpenTools('interrupted');
-    builder.addSystem('info', `Forked from "${clip(fork.title, 60)}" at this reply. Your next message continues from here in a new session; the original stays as it was.`, 'forked');
+    const forked = builder.addSystem('info', `Forked from "${clip(fork.title, 60)}" at this reply. Your next message continues from here in a new session; the original stays as it was.`, 'forked', 'forked-from');
+    this.recordNotice(forked, cut >= 0 ? items[cut].id : undefined);
+    placeNotices(builder, this.notices);
     for (const it of this.builder.items) builder.upsert(it);
     this.builder = builder;
     if (info.gitBranch && info.gitBranch !== 'HEAD' && !this.branch) this.branch = info.gitBranch;
@@ -938,7 +970,7 @@ export class ManagedSession {
       try {
         await this.proc.setModel(value ?? 'default');
         await this.syncSettings();
-        this.builder.addSystem('info', `Model set to ${this.modelLabel ?? value ?? 'default'}`, 'model');
+        this.keepNotice('info', `Model set to ${this.modelLabel ?? value ?? 'default'}`, 'model');
         this.flush();
       } catch (err) {
         this.builder.addSystem('error', `Could not switch model: ${errorMessage(err)}`);
@@ -983,7 +1015,7 @@ export class ManagedSession {
       try {
         await this.proc.request({ subtype: 'apply_flag_settings', settings: { effortLevel: effort === 'default' ? null : effort } }, 15_000);
         await this.syncSettings();
-        this.builder.addSystem('info', `Effort set to ${this.effort ? EFFORT_NAMES[this.effort] : 'the model default'}`, 'model');
+        this.keepNotice('info', `Effort set to ${this.effort ? EFFORT_NAMES[this.effort] : 'the model default'}`, 'model');
       } catch (err) {
         this.effort = prev;
         this.patchUi({ effort: prev });
@@ -1300,7 +1332,7 @@ export class ManagedSession {
       await this.syncSettings();
       this.flush();
       if (fork) {
-        this.builder.addSystem('info', 'This session was open somewhere else, so it continues here as a copy.', 'forked');
+        this.keepNotice('info', 'This session was open somewhere else, so it continues here as a copy.', 'forked');
         this.flush();
       }
       return proc;
@@ -1500,6 +1532,7 @@ export class ManagedSession {
           this.sessionId = m.session_id;
           this.transcriptFile = undefined;
           if (this.bookmarks.length) this.services.bookmarks.save(m.session_id, this.bookmarks);
+          if (this.notices.length) this.services.notices?.save(m.session_id, this.notices);
           if (this.sharedEnvChoice.length) this.services.sharedEnvChoice?.save(m.session_id, this.sharedEnvChoice);
           this.patchUi({ sessionId: m.session_id });
           this._onDidChange.fire();

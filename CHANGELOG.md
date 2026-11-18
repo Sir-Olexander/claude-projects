@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- Notices about model and effort changes and forks stay in a chat after you close and reopen it. Forking a reply also adds a "Forked to …" note under that reply in the original chat.
+
 ### Fixed
 
 - Slash commands you send (like `/compact`) show their name once instead of twice.
