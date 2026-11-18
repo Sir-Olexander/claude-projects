@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Slash commands you send (like `/compact`) show their name once instead of twice.
+
 ## 1.0.1 (2026-11-18)
 
 ### Fixed
