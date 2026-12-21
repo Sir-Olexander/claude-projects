@@ -2,6 +2,7 @@ import { memo } from 'preact/compat';
 import { useEffect, useState } from 'preact/hooks';
 import type { AssistantTextItem, ChatItem, ImageAttachment, SystemItem, ThinkingItem, TurnEndItem, UserItem } from '../../../shared/protocol';
 import { clockTime, formatDuration } from '../lib/format';
+import { splitCommand } from '../lib/commands';
 import { attachmentSrc } from '../lib/images';
 import { Markdown } from './Markdown';
 import { ToolCall } from './ToolCall';
@@ -60,16 +61,7 @@ export function CopyButton({ text, label, class: cls }: { text: string; label: s
 }
 
 export const UserMessage = memo(function UserMessage({ item }: { item: UserItem }) {
-  let text = item.text;
-  let command = item.command;
-  if (command && text.trim().startsWith(command)) {
-    text = text.trim().slice(command.length).trim();
-  }
-  if (command) {
-    const parts = command.trim().split(/\s+/);
-    command = parts[0];
-    if (parts.length > 1 && !text) text = parts.slice(1).join(' ');
-  }
+  const { command, text } = splitCommand(item);
   return (
     <div class={`msg-user${item.queued ? ' is-queued' : ''}`} title={item.timestamp ? clockTime(item.timestamp) : undefined}>
       <div class="user-bubble">
@@ -78,7 +70,7 @@ export const UserMessage = memo(function UserMessage({ item }: { item: UserItem 
             <Icon name="clock" /> Queued
           </span>
         ) : null}
-        {command ? <span class="cmd-chip">{command.startsWith('/') ? command : '/' + command}</span> : null}
+        {command ? <span class="cmd-chip">{command}</span> : null}
         {text ? <span class="user-text">{text}</span> : null}
         {item.images?.length ? <ImageThumbs images={item.images} /> : null}
       </div>

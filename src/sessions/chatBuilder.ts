@@ -110,6 +110,21 @@ export class ChatBuilder {
     this.upserted.add(item.id);
   }
 
+  /** Position of an item, or -1. */
+  indexOf(id: string): number {
+    return this.pos.get(id) ?? -1;
+  }
+
+  /** Inserts a new item at `index` (the webview needs a full state to see it there). */
+  insertAt(index: number, item: ChatItem): void {
+    if (this.pos.has(item.id)) return;
+    const at = Math.max(0, Math.min(index, this.list.length));
+    this.list.splice(at, 0, item);
+    for (let j = at; j < this.list.length; j++) this.pos.set(this.list[j].id, j);
+    this.upserted.add(item.id);
+    this.removedIds.delete(item.id);
+  }
+
   patch<T extends ChatItem>(id: string, patch: Partial<T>): T | undefined {
     const cur = this.get<T>(id);
     if (!cur) return undefined;
@@ -489,6 +504,14 @@ export class ChatBuilder {
       return;
     }
     this.lastRetryId = this.addSystem('warning', text, 'retry').id;
+  }
+
+  /**
+   * The conversation was compacted: the last reply's usage no longer says how
+   * full the context is. `postTokens` is its size after compacting, when known.
+   */
+  noteCompaction(postTokens: unknown): void {
+    this.lastUsage = typeof postTokens === 'number' && postTokens > 0 ? { input_tokens: postTokens, output_tokens: 0 } : undefined;
   }
 
   addTurnEnd(opts: { durationMs?: number; isError: boolean; errorText?: string; id?: string }): void {

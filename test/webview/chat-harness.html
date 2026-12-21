@@ -48,6 +48,12 @@
               (fixture.script || []).forEach(([delay, msg]) => setTimeout(() => deliver(msg), delay));
               break;
             case 'send': {
+              const btw = /^\/btw(?:\s+([\s\S]*))?$/.exec(m.text.trim());
+              if (btw) {
+                if (btw[1]) askSide(btw[1].trim());
+                else setSide({ ...side(), open: true });
+                break;
+              }
               const item = { kind: 'user', id: 'sent-' + Date.now(), text: m.text, images: m.images, queued: state.status === 'running', timestamp: Date.now() };
               deliver({ type: 'items', items: [item] });
               break;
@@ -86,6 +92,15 @@
               deliver({ type: 'patch', patch: { bookmarks: state.bookmarks } });
               break;
             }
+            case 'side-question':
+              askSide(m.question);
+              break;
+            case 'side-open':
+              setSide({ ...side(), open: m.open });
+              break;
+            case 'side-clear':
+              setSide({ ...side(), entries: side().entries.filter((e) => e.pending) });
+              break;
             case 'interrupt':
               deliver({ type: 'patch', patch: { status: 'idle', activity: null, turnStartedAt: null } });
               break;
@@ -97,6 +112,23 @@
               break;
             }
           }
+        }
+
+        // Side questions (/btw): a canned answer after a moment.
+        const side = () => state.side || { open: false, entries: [] };
+        const setSide = (v) => {
+          state.side = v;
+          deliver({ type: 'patch', patch: { side: v } });
+        };
+        function askSide(question) {
+          const id = 'side-' + Date.now();
+          setSide({ open: true, entries: [...side().entries, { id, question, pending: true }] });
+          setTimeout(() => {
+            const answer = question.includes('fail')
+              ? { error: 'Side question failed' }
+              : { answer: 'We moved the **cart total** into `src/cart/total.ts` and added tests for the coupon rounding.\n\n- `computeTotal` now takes the coupon\n- rounding happens once, at the end' };
+            setSide({ ...side(), entries: side().entries.map((e) => (e.id === id ? { ...e, pending: undefined, ...answer } : e)) });
+          }, 700);
         }
 
         window.acquireVsCodeApi = function () {

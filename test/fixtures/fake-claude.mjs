@@ -69,6 +69,15 @@ async function runTurn(text, uuid) {
   started.add(msgId);
   out({ type: 'stream_event', event: { type: 'message_start', message: { id: msgId, role: 'assistant', content: [], model } }, parent_tool_use_id: null, session_id: sessionId, user_message_uuids: uuid ? [uuid] : undefined });
 
+  if (text.trim().startsWith('/compact')) {
+    // What Claude Code sends for /compact: a boundary with the size before and (usually) after.
+    out({ type: 'system', subtype: 'status', status: 'compacting', session_id: sessionId, uuid: randomUUID() });
+    const compact_metadata = { trigger: 'manual', pre_tokens: 150000, ...(process.env.FAKE_COMPACT_NO_POST ? {} : { post_tokens: 12000 }) };
+    out({ type: 'system', subtype: 'compact_boundary', compact_metadata, session_id: sessionId, uuid: randomUUID() });
+    result();
+    return;
+  }
+
   if (text.includes('crash')) {
     process.stderr.write('Error: simulated crash\n');
     process.exit(3);
@@ -219,6 +228,17 @@ rl.on('line', async (line) => {
           current_permission_mode: permissionMode,
           pid: process.pid,
         });
+        return;
+      case 'get_context_usage':
+        ok({ totalTokens: 9000, maxTokens: 200000, rawMaxTokens: 200000, percentage: 4.5 });
+        return;
+      case 'side_question':
+        if (process.env.FAKE_SIDE_LOG) appendFileSync(process.env.FAKE_SIDE_LOG, JSON.stringify({ question: request.question, history: request.history ?? null }) + '\n');
+        if (request.question.includes('fail')) {
+          out({ type: 'control_response', response: { subtype: 'error', request_id, error: 'Side question failed' } });
+          return;
+        }
+        setTimeout(() => ok({ response: `Side answer: ${request.question}`, synthetic: false }), 30);
         return;
       case 'get_usage':
         ok({ subscription_type: 'max', rate_limits_available: true, rate_limits: { five_hour: { utilization: 42, resets_at: new Date(Date.now() + 2.2 * 3600e3).toISOString() }, seven_day: { utilization: 7, resets_at: new Date(Date.now() + 3.4 * 86400e3).toISOString() }, model_scoped: [{ display_name: 'Fable', utilization: 1, resets_at: new Date(Date.now() + 3.4 * 86400e3).toISOString() }] } });

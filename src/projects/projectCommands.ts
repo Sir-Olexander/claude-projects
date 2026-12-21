@@ -160,6 +160,7 @@ export function registerProjectCommands(d: ProjectCommandDeps): { disposable: vs
       if (existsSync(target)) await vscode.workspace.fs.delete(vscode.Uri.file(target), { recursive: true, useTrash: true });
     }
     sessions.bookmarkStore.save(s.sessionId, []);
+    sessions.noticeStore.save(s.sessionId, []);
     flags.set(s.sessionId, undefined);
     index.touch(path);
     log.info(`deleted session ${s.sessionId} (${path})`);

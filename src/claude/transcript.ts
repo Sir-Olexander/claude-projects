@@ -144,6 +144,7 @@ function addSystemEntry(e: TranscriptEntry, builder: ChatBuilder, ts: number | u
   switch (e.subtype) {
     case 'compact_boundary':
       builder.addSystem('info', 'Conversation compacted', 'compact', id, ts);
+      builder.noteCompaction((e.compactMetadata as { postTokens?: unknown } | undefined)?.postTokens);
       break;
     case 'turn_duration':
       builder.addTurnEnd({ id, durationMs: typeof e.durationMs === 'number' ? e.durationMs : undefined, isError: false });

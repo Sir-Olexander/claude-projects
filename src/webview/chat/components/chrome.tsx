@@ -37,6 +37,9 @@ export function Header({ state }: { state: ChatState }) {
           onClick={() => send({ type: 'remote-control', on: !(state.remote?.state === 'on' || state.remote?.state === 'connecting') })}
         />
         <BookmarksMenu bookmarks={state.bookmarks ?? []} />
+        {state.side?.entries.length && !state.side.open ? (
+          <IconButton icon="comment-discussion" title={`Show side questions (${state.side.entries.length})`} onClick={() => send({ type: 'side-open', open: true })} />
+        ) : null}
         {pane ? (
           <>
             <FlagMenu pane={pane} />

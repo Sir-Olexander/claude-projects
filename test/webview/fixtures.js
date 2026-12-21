@@ -422,6 +422,13 @@
       const items = [];
       for (let i = 0; i < 160; i++) {
         items.push({ kind: 'user', id: `lu${i}`, text: `Step ${i + 1}: refactor module ${i} and keep the tests green.` });
+        // Quick back-and-forth stretches crowd the scroll rail; a few forks show as triangles.
+        if (i % 20 >= 5 && i % 20 < 12) {
+          items.push({ kind: 'text', id: `lt${i}`, text: `Done with module ${i}.` });
+          if (i % 40 === 7) items.push({ kind: 'system', id: `lf${i}`, level: 'info', tag: 'forked', text: `Forked to "Long session (fork ${i})"` });
+          continue;
+        }
+        if (i === 30 || i === 100) items.push({ kind: 'system', id: `lf${i}`, level: 'info', tag: 'forked', text: `Forked to "Long session (fork ${i})"` });
         items.push({ kind: 'text', id: `lt${i}`, text: `Working on **module ${i}**. I'll read it first, then apply the change.\n\n- keeps the public API\n- adds \`module${i}.test.ts\`` });
         items.push({ kind: 'tool', id: `lr${i}`, name: 'Read', status: 'done', input: { file_path: `${CWD}/src/modules/module${i}.ts` }, result: { isError: false, text: 'export const x = 1;' } });
         items.push({ kind: 'tool', id: `le${i}`, name: 'Edit', status: 'done', input: { file_path: `${CWD}/src/modules/module${i}.ts`, old_string: `export const x = ${i};`, new_string: `export const x = ${i + 1};\nexport const y = ${i};` } });

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 1.1.0 (2026-12-21)
+
+### Added
+
+- **Side questions**: type `/btw <question>` to ask Claude about the conversation in a panel beside the chat, without adding the question or answer to it. Follow-ups go in the panel's own box. Esc closes the panel, and a button in the chat header brings it back.
+- Forks show as triangles on the chat's scroll rail, next to the dots for your messages.
+
+### Changed
+
+- On long chats, dots on the scroll rail that would overlap merge into one numbered marker. Hover it to list those messages and click one to jump there.
+- Notices about model and effort changes and forks stay in a chat after you close and reopen it. Forking a reply also adds a "Forked to …" note under that reply in the original chat.
+
+### Fixed
+
+- Slash commands you send (like `/compact`) show their name once instead of twice.
+- The context circle shrinks right after `/compact` (or an automatic compaction), and shows the right size when you reopen a compacted session.
+
 ## 1.0.1 (2026-11-18)
 
 ### Fixed

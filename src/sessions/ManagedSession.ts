@@ -33,6 +33,8 @@ import type {
   PromptPreset,
   RemoteControlView,
   SharedEnvView,
+  SideThreadView,
+  SystemItem,
   RunningAgentView,
   ImageAttachment,
   LimitStopView,
@@ -51,6 +53,7 @@ import { ChatBuilder } from './chatBuilder';
 import { DENY_MESSAGE, denyWithFeedback, permissionOptions, sanitizeDisplay } from './permissionText';
 import { fieldsFromSchema, normalizeElicitation, validateElicitation, type ElicitationValue } from './elicitation';
 import { bookmarkFor, resolveBookmarks, toViews, type BookmarkStore, type StoredBookmark } from './bookmarks';
+import { MAX_NOTICES, anchorFor, placeNotices, type NoticeStore, type StoredNotice } from './notices';
 import { clip, describeToolActivity, prettyModelName } from './toolText';
 import { isLimitMessage, parseLimitReset } from './usageLimit';
 import { globalEnvPrompt, type GlobalEnv } from './globalEnv';
@@ -92,6 +95,8 @@ export interface SessionServices {
   findTranscript?(sessionId: string): { filePath: string; cwd?: string } | undefined;
   /** Persisted message bookmarks. */
   bookmarks: BookmarkStore;
+  /** Notices the chat added itself (model, effort, forks), kept per session. */
+  notices?: NoticeStore;
   /**
    * The model and effort Claude Code would use in `cwd` (from its settings),
    * asked from a short-lived CLI process; lets the chat show them before the
@@ -178,10 +183,14 @@ export class ManagedSession {
   /** Effort to start the process with ('default' = no --effort flag). */
   private effortChoice: EffortLevel | 'default' | undefined;
   private bookmarks: StoredBookmark[] = [];
+  /** Notices kept with this session (see StoredNotice). */
+  private notices: StoredNotice[] = [];
+  /** Side questions (/btw) asked in this chat; kept while the chat is open. */
+  private side: SideThreadView = { open: false, entries: [] };
   private resolvedModel: string | undefined;
   private models: ModelOption[] = [];
   private modelInfos: ModelInfo[] = [];
-  private commands: SlashCommandInfo[] = [];
+  private commands: SlashCommandInfo[] = [BTW_COMMAND];
   private readonly pending = new Map<string, PendingEntry>();
   contextUsage: ContextUsageView | undefined;
   private contextWindow: number | undefined;
@@ -304,6 +313,7 @@ export class ManagedSession {
     }
     this.builder = new ChatBuilder(services.imageSink);
     this.bookmarks = services.bookmarks.load(this.sessionId);
+    this.notices = services.notices?.load(this.sessionId) ?? [];
     this.sharedEnvChoice = init.sharedEnv ?? services.sharedEnvChoice?.load(this.sessionId) ?? [];
     if (init.sharedEnv?.length) services.sharedEnvChoice?.save(this.sessionId, this.sharedEnvChoice);
     this.applySharedInit();
@@ -385,7 +395,7 @@ export class ManagedSession {
     else if (wasWorktree) this.isWorktree = false;
     // The branch is the one the transcript records (read with the history).
     this.branch = undefined;
-    this.patchUi({ cwd, isWorktree: this.isWorktree, branch: undefined });
+    this.patchUi({ cwd, isWorktree: this.isWorktree, branch: null });
     this._onDidChange.fire();
   }
 
@@ -423,6 +433,7 @@ export class ManagedSession {
     }
     if (info) {
       this.hasTranscript = true;
+      placeNotices(builder, this.notices);
       // Keep anything that happened while we were loading.
       for (const it of this.builder.items) builder.upsert(it);
       this.builder = builder;
@@ -490,6 +501,7 @@ export class ManagedSession {
       historyTruncated: snap.truncated,
       allowBypass: settings.allowBypass,
       canAttachImages: true,
+      side: this.side,
     };
   }
 
@@ -601,6 +613,13 @@ export class ManagedSession {
   async send(text: string, images: ImageAttachment[] = []): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed && !images.length) return;
+    const btw = /^\/btw(?:\s+([\s\S]*))?$/.exec(trimmed);
+    if (btw && !images.length) {
+      const question = btw[1]?.trim();
+      if (question) await this.askSide(question);
+      else this.setSideOpen(true);
+      return;
+    }
     await this.ensureHistory();
     this.lastActivityAt = Date.now();
     this.unread = false;
@@ -649,6 +668,85 @@ export class ManagedSession {
     }
     this.patchUi({ autoContinue: on, limit: this.limitStop });
     this._onDidChange.fire();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Side questions (/btw)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Asks Claude a side question about the conversation: answered without
+   * tools, and neither the question nor the answer joins the conversation.
+   * Earlier side questions of this chat go along so follow-ups make sense.
+   */
+  async askSide(question: string): Promise<void> {
+    const q = question.trim();
+    if (!q) return;
+    if (this.side.entries.some((e) => e.pending)) return;
+    const id = randomUUID();
+    const history = this.side.entries.filter((e) => e.answer).map((e) => ({ question: e.question, response: e.answer! }));
+    this.setSide({ open: true, entries: [...this.side.entries, { id, question: q, pending: true }] });
+    this.lastActivityAt = Date.now();
+    const answer = (patch: Partial<SideThreadView['entries'][number]>) =>
+      this.setSide({ ...this.side, entries: this.side.entries.map((e) => (e.id === id ? { ...e, pending: undefined, ...patch } : e)) });
+    if (this.isNew && !this.proc) {
+      answer({ error: 'Send a message first: a side question is about the conversation so far.' });
+      return;
+    }
+    await this.ensureHistory();
+    const proc = await this.ensureProcess();
+    if (!proc) {
+      answer({ error: this.error ?? 'Claude could not be started.' });
+      return;
+    }
+    try {
+      const r = await proc.request<{ response?: string | null; refusal_fallback?: { fallback_model?: string } }>(
+        { subtype: 'side_question', question: q, ...(history.length ? { history } : {}) },
+        SIDE_QUESTION_TIMEOUT_MS,
+      );
+      if (typeof r.response !== 'string' || !r.response.trim()) answer({ error: "Claude didn't answer this one." });
+      else answer({ answer: r.response, notice: r.refusal_fallback?.fallback_model ? `Answered by ${prettyModelName(r.refusal_fallback.fallback_model)}` : undefined });
+    } catch (err) {
+      answer({ error: errorMessage(err) });
+    }
+  }
+
+  setSideOpen(open: boolean): void {
+    if (this.side.open === open) return;
+    this.setSide({ ...this.side, open });
+  }
+
+  /** Forgets the side questions (one that is being answered stays). */
+  clearSide(): void {
+    this.setSide({ ...this.side, entries: this.side.entries.filter((e) => e.pending) });
+  }
+
+  private setSide(side: SideThreadView): void {
+    this.side = side;
+    this.patchUi({ side });
+    this.flush();
+  }
+
+  /** Adds a notice that stays with the session (shown again when it's reopened). */
+  private keepNotice(level: SystemItem['level'], text: string, tag: SystemItem['tag']): void {
+    const after = anchorFor(this.builder.items, new Set(this.notices.map((n) => n.id)));
+    this.recordNotice(this.builder.addSystem(level, text, tag), after);
+  }
+
+  private recordNotice(item: SystemItem, after: string | undefined): void {
+    const notice: StoredNotice = { id: item.id, level: item.level, text: item.text, tag: item.tag, after, at: item.timestamp ?? Date.now() };
+    this.notices = [...this.notices.filter((n) => n.id !== item.id), notice].slice(-MAX_NOTICES);
+    this.services.notices?.save(this.sessionId, this.notices);
+  }
+
+  /** A fork was made from one of this session's replies: say so under that reply. */
+  noteForkedTo(itemId: string, title: string): void {
+    if (this.builder.indexOf(itemId) < 0) return;
+    const item: SystemItem = { kind: 'system', id: `forked-to:${randomUUID()}`, level: 'info', text: `Forked to "${clip(title, 60)}"`, tag: 'forked', timestamp: Date.now() };
+    this.recordNotice(item, itemId);
+    placeNotices(this.builder, this.notices);
+    // Inserted mid-conversation: the panel needs the whole list again.
+    this._onUiMessage.fire({ type: 'state', state: this.getState() });
   }
 
   /** Where a fork would start from a reply: its transcript uuid, if the reply is in the main conversation. */
@@ -711,7 +809,9 @@ export class ManagedSession {
     }
     // Nothing is running in a fork that hasn't started yet.
     builder.settleOpenTools('interrupted');
-    builder.addSystem('info', `Forked from "${clip(fork.title, 60)}" at this reply. Your next message continues from here in a new session; the original stays as it was.`, 'forked');
+    const forked = builder.addSystem('info', `Forked from "${clip(fork.title, 60)}" at this reply. Your next message continues from here in a new session; the original stays as it was.`, 'forked', 'forked-from');
+    this.recordNotice(forked, cut >= 0 ? items[cut].id : undefined);
+    placeNotices(builder, this.notices);
     for (const it of this.builder.items) builder.upsert(it);
     this.builder = builder;
     if (info.gitBranch && info.gitBranch !== 'HEAD' && !this.branch) this.branch = info.gitBranch;
@@ -938,7 +1038,7 @@ export class ManagedSession {
       try {
         await this.proc.setModel(value ?? 'default');
         await this.syncSettings();
-        this.builder.addSystem('info', `Model set to ${this.modelLabel ?? value ?? 'default'}`, 'model');
+        this.keepNotice('info', `Model set to ${this.modelLabel ?? value ?? 'default'}`, 'model');
         this.flush();
       } catch (err) {
         this.builder.addSystem('error', `Could not switch model: ${errorMessage(err)}`);
@@ -983,7 +1083,7 @@ export class ManagedSession {
       try {
         await this.proc.request({ subtype: 'apply_flag_settings', settings: { effortLevel: effort === 'default' ? null : effort } }, 15_000);
         await this.syncSettings();
-        this.builder.addSystem('info', `Effort set to ${this.effort ? EFFORT_NAMES[this.effort] : 'the model default'}`, 'model');
+        this.keepNotice('info', `Effort set to ${this.effort ? EFFORT_NAMES[this.effort] : 'the model default'}`, 'model');
       } catch (err) {
         this.effort = prev;
         this.patchUi({ effort: prev });
@@ -1300,7 +1400,7 @@ export class ManagedSession {
       await this.syncSettings();
       this.flush();
       if (fork) {
-        this.builder.addSystem('info', 'This session was open somewhere else, so it continues here as a copy.', 'forked');
+        this.keepNotice('info', 'This session was open somewhere else, so it continues here as a copy.', 'forked');
         this.flush();
       }
       return proc;
@@ -1341,6 +1441,8 @@ export class ManagedSession {
 
   private setCommands(commands: SlashCommand[], patch = true): void {
     this.commands = commands.map((c) => ({ name: c.name.replace(/^\//, ''), description: c.description, argumentHint: c.argumentHint }));
+    // Answered here (side panel), so offered even when Claude doesn't list it.
+    if (!this.commands.some((c) => c.name === 'btw')) this.commands.push(BTW_COMMAND);
     if (patch) this.patchUi({ slashCommands: this.commands });
   }
 
@@ -1500,6 +1602,7 @@ export class ManagedSession {
           this.sessionId = m.session_id;
           this.transcriptFile = undefined;
           if (this.bookmarks.length) this.services.bookmarks.save(m.session_id, this.bookmarks);
+          if (this.notices.length) this.services.notices?.save(m.session_id, this.notices);
           if (this.sharedEnvChoice.length) this.services.sharedEnvChoice?.save(m.session_id, this.sharedEnvChoice);
           this.patchUi({ sessionId: m.session_id });
           this._onDidChange.fire();
@@ -1513,6 +1616,7 @@ export class ManagedSession {
         if (Array.isArray(m.slash_commands) && m.slash_commands.length) {
           const known = new Map(this.commands.map((c) => [c.name, c]));
           const merged = m.slash_commands.map((n) => known.get(n.replace(/^\//, '')) ?? { name: n.replace(/^\//, '') });
+          if (!merged.some((c) => c.name === 'btw')) merged.push(BTW_COMMAND);
           this.commands = merged;
           this.patchUi({ slashCommands: merged });
         }
@@ -1536,10 +1640,15 @@ export class ManagedSession {
         if (m.compact_result === 'failed') this.builder.addSystem('error', `Compaction failed${m.compact_error ? `: ${String(m.compact_error)}` : ''}`);
         break;
       }
-      case 'compact_boundary':
+      case 'compact_boundary': {
         this.builder.addSystem('info', 'Conversation compacted', 'compact');
+        const post = (m.compact_metadata as { post_tokens?: unknown } | undefined)?.post_tokens;
+        this.builder.noteCompaction(post);
+        if (this.builder.lastUsage) this.updateContextUsage();
+        else void this.refreshContextUsage();
         this.scheduleFlush();
         break;
+      }
       case 'api_retry': {
         const attempt = typeof m.attempt === 'number' ? m.attempt : undefined;
         const max = typeof m.max_retries === 'number' ? m.max_retries : undefined;
@@ -1637,6 +1746,22 @@ export class ManagedSession {
       this.queued.splice(i, 1);
       this.builder.patch<UserItem>(id, { queued: undefined });
       this.builder.moveToEnd(id);
+    }
+  }
+
+  /** Asks Claude how full the context is (after a compaction that didn't say). */
+  private async refreshContextUsage(): Promise<void> {
+    const proc = this.liveProcess;
+    if (!proc) return;
+    try {
+      const r = await proc.request<{ totalTokens?: number; maxTokens?: number }>({ subtype: 'get_context_usage', detail: 'summary' }, 15_000);
+      if (typeof r.totalTokens !== 'number' || this.proc !== proc) return;
+      this.builder.noteCompaction(r.totalTokens);
+      if (typeof r.maxTokens === 'number' && r.maxTokens > 0) this.contextWindow = r.maxTokens;
+      this.updateContextUsage();
+      this.flush();
+    } catch (err) {
+      this.log.debug(`get_context_usage failed: ${errorMessage(err)}`);
     }
   }
 
@@ -1834,6 +1959,11 @@ export function forkTitle(title: string, taken: readonly string[]): string {
   if (!used.has(`${base} (fork)`)) return `${base} (fork)`;
   for (let n = 2; ; n++) if (!used.has(`${base} (fork ${n})`)) return `${base} (fork ${n})`;
 }
+
+const BTW_COMMAND = { name: 'btw', description: 'Ask a side question without adding it to the conversation', argumentHint: '<question>' };
+
+/** Longest wait for a side question's answer. */
+const SIDE_QUESTION_TIMEOUT_MS = 180_000;
 
 const EFFORT_NAMES: Record<EffortLevel, string> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'extra high', max: 'max' };
 

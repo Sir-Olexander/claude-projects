@@ -175,6 +175,23 @@ describe.runIf(enabled)('real Claude CLI', () => {
     await s.stopProcess();
   }, 240_000);
 
+  it('answers a side question (/btw) from the conversation without adding to it', async () => {
+    const s = new ManagedSession({ cwd: dir, projectName: 'Real' }, services());
+    try {
+      await s.send('Remember the code word: pineapple. Reply with just OK.');
+      await waitFor(() => s.getState().status === 'idle' && s.getState().items.some((i) => i.kind === 'turn-end'));
+      const before = s.getState().items.length;
+      await s.send('/btw What is the code word? Answer with the word only.');
+      const entry = s.getState().side?.entries[0];
+      expect(entry?.error).toBeUndefined();
+      expect(entry?.answer?.toLowerCase()).toContain('pineapple');
+      expect(s.getState().items.length).toBe(before);
+      created.push(transcriptPathFor(dir, s.sessionId));
+    } finally {
+      await s.stopProcess();
+    }
+  });
+
   it('shared .env: Claude can use a variable without the value reaching the chat', async () => {
     const secret = `pv-${Math.random().toString(36).slice(2)}`;
     const s = new ManagedSession({ cwd: dir, projectName: 'Integration', sharedEnv: ['SHARED_PROBE'] }, { ...services(), globalEnv: () => ({ vars: { SHARED_PROBE: secret }, skipped: [] }) });

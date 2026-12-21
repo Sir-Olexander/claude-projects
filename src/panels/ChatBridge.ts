@@ -169,6 +169,17 @@ export class ChatBridge implements vscode.Disposable {
         case 'fork':
           this.host.fork(s, m.itemId);
           break;
+        case 'side-question':
+          // Asking starts Claude on this session: like sending, a session open elsewhere continues here as a copy.
+          if (s.liveElsewhere && !s.processAlive && !(await this.confirmFork())) return;
+          await s.askSide(m.question);
+          break;
+        case 'side-open':
+          s.setSideOpen(m.open);
+          break;
+        case 'side-clear':
+          s.clearSide();
+          break;
         case 'engaged':
           this.sink.onEngaged?.(m.on);
           break;
