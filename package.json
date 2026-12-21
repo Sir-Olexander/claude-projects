@@ -2,7 +2,7 @@
   "name": "claude-projects",
   "displayName": "Claude Projects",
   "description": "Work on all your projects with Claude Code from one window: projects, worktrees, sessions, per-project source control and files, an attention dashboard and a usage bar.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "publisher": "Sir-Olexander",
   "private": true,
   "license": "MIT",
@@ -1249,6 +1249,11 @@
           ],
           "default": "hub",
           "markdownDescription": "Where **Open here** chats open. In **Claude Chats** (the sessions hub), the strip has a row of projects and a row with the chosen project's chats; you can still pop a chat out to its own tab from its header."
+        },
+        "claudeProjects.chat.panesPerProject": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "In **Claude Chats** (see `#claudeProjects.chat.openIn#`), give each project its own panes. Picking a project in the strip shows only that project's chats, in the panes you left them in (1 to 3 side by side, set per project), instead of keeping chats from different projects on screen together. Off: the panes stay as they are when you switch projects."
         },
         "claudeProjects.chat.iconOnlyTabs": {
           "type": "boolean",

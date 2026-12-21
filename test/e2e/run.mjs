@@ -16,7 +16,9 @@ const { runTests } = require('@vscode/test-electron');
 const here = dirname(fileURLToPath(import.meta.url));
 const real = process.argv.includes('--real');
 const hubVisual = process.argv.includes('--hub');
-const visual = process.argv.includes('--visual') || real || hubVisual;
+// Panes per project (setting chat.panesPerProject): screenshots of each project's own panes.
+const hubPerProject = process.argv.includes('--hub-per-project');
+const visual = process.argv.includes('--visual') || real || hubVisual || hubPerProject;
 const cdpPort = 9339;
 const root = join(here, '..', '..');
 // .native: on Windows it also expands 8.3 short names (C:\Users\RUNNER~1), like the extension does.
@@ -141,7 +143,7 @@ if (process.argv.includes('--with-official')) {
 
 // Bundle the suite.
 const suiteOut = join(base, 'suite.js');
-await esbuild.build({ entryPoints: [join(here, real ? 'real.ts' : hubVisual ? 'hub-visual.ts' : visual ? 'visual.ts' : 'suite.ts')], bundle: true, platform: 'node', format: 'cjs', external: ['vscode'], outfile: suiteOut, logLevel: 'warning' });
+await esbuild.build({ entryPoints: [join(here, real ? 'real.ts' : hubVisual ? 'hub-visual.ts' : hubPerProject ? 'hub-per-project.ts' : visual ? 'visual.ts' : 'suite.ts')], bundle: true, platform: 'node', format: 'cjs', external: ['vscode'], outfile: suiteOut, logLevel: 'warning' });
 
 // VS Code must not inherit Electron/VS Code variables from the shell that runs us.
 for (const k of Object.keys(process.env)) if (k.startsWith('VSCODE_') || k.startsWith('ELECTRON_')) delete process.env[k];

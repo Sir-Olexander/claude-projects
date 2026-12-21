@@ -8,6 +8,7 @@ import type {
   ExtToHubMessage,
   HubPersisted,
   HubPersistedSession,
+  HubProjectPanes,
   HubRepoView,
   HubSessionView,
   HubState,
@@ -22,6 +23,8 @@ import { webviewHtml } from './webviewHtml';
 export const HUB_VIEW_TYPE = 'claudeProjects.hub';
 export const HUB_TITLE = 'Claude Chats';
 export const MAX_PANES = 3;
+/** Setting (under claudeProjects): each project has its own panes in the hub. */
+export const PANES_PER_PROJECT_SETTING = 'chat.panesPerProject';
 /** Number of colours in the hub's palette (see hub.css). */
 const PALETTE_SIZE = 8;
 
@@ -47,14 +50,22 @@ export interface SessionHubDeps {
  * The sessions hub: one editor tab that holds every "Open here" session of
  * this window. A two-row strip picks a project, then one of its sessions;
  * up to three chats show side by side.
+ *
+ * With panes per project on, the panes on screen are the active project's:
+ * each project keeps its own panes, and picking another project swaps them.
  */
 export class SessionHub implements vscode.Disposable {
   private panel: vscode.WebviewPanel | undefined;
   private panelSubs: vscode.Disposable[] = [];
   /** Open sessions, in the order they were opened. */
   private open: string[] = [];
+  /** The panes on screen (with panes per project on: the active project's). */
   private panes: (string | null)[] = [null];
   private focusedPane = 0;
+  /** Panes per project: the project whose panes are on screen. */
+  private activeRepo: string | undefined;
+  /** Panes per project: the other projects' panes, by project id. */
+  private readonly layouts = new Map<string, HubProjectPanes>();
   private followSeq = 0;
   private readonly bridges = new Map<string, ChatBridge>();
   /** Sessions whose visibleCount this hub has raised. */
@@ -72,6 +83,9 @@ export class SessionHub implements vscode.Disposable {
         deserializeWebviewPanel: async (panel, state: { hub?: HubPersisted } | undefined) => this.restore(panel, state?.hub),
       }),
       vscode.window.onDidChangeWindowState(() => this.syncFocus()),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration(`claudeProjects.${PANES_PER_PROJECT_SETTING}`)) this.onPanesPerProjectChanged();
+      }),
     );
     const sub = (e: (l: () => void) => { dispose(): void }) => this.disposables.push({ dispose: e(() => this.pushSoon()).dispose });
     sub((l) => deps.attention.onDidChange(l));
@@ -137,6 +151,12 @@ export class SessionHub implements vscode.Disposable {
       this.open.push(key);
       this._onDidChange.fire();
     }
+    if (this.perProject) {
+      // Bring up the session's project first: its chats only show in its own panes.
+      const repo = this.repoOf(session.cwd).id;
+      if (!this.activeRepo) this.adoptPanes(repo);
+      else if (repo !== this.activeRepo) this.switchTo(repo);
+    }
     const at = this.panes.indexOf(key);
     if (at >= 0) this.focusedPane = at;
     else {
@@ -157,6 +177,7 @@ export class SessionHub implements vscode.Disposable {
 
   /** Takes sessions off the hub. */
   close(keys: string[]): void {
+    const order = this.perProject ? this.reposFor().map((r) => r.id) : [];
     let removed = false;
     for (const key of keys) {
       const i = this.open.indexOf(key);
@@ -167,8 +188,26 @@ export class SessionHub implements vscode.Disposable {
       this.panes = this.panes.map((k) => (k === key ? null : k));
     }
     if (!removed) return;
+    if (this.perProject) this.afterClose(keys, order);
     this._onDidChange.fire();
     this.changed();
+  }
+
+  /**
+   * Panes per project: takes closed chats out of the saved panes too. When the
+   * project on screen has no chats left, the next project in the strip comes up.
+   * A project without chats leaves the strip, and its saved panes are forgotten.
+   */
+  private afterClose(keys: string[], order: string[]): void {
+    for (const layout of this.layouts.values()) layout.panes = layout.panes.map((k) => (k && keys.includes(k) ? null : k));
+    const active = this.activeRepo;
+    if (active && !this.hasChats(active)) {
+      const i = order.indexOf(active);
+      const next = order.slice(i + 1).find((id) => this.hasChats(id)) ?? order.slice(0, Math.max(0, i)).reverse().find((id) => this.hasChats(id));
+      if (next) this.switchTo(next);
+      else this.activeRepo = undefined;
+    }
+    for (const id of [...this.layouts.keys()]) if (!this.hasChats(id)) this.layouts.delete(id);
   }
 
   private setPaneCount(count: number): void {
@@ -176,7 +215,8 @@ export class SessionHub implements vscode.Disposable {
     if (n === this.panes.length) return;
     if (n > this.panes.length) {
       // New panes start with open sessions that aren't shown yet, if any.
-      const spare = this.open.filter((k) => !this.panes.includes(k));
+      // With panes per project on, only the project's own chats.
+      const spare = this.open.filter((k) => !this.panes.includes(k) && (!this.perProject || this.repoIdOf(k) === this.activeRepo));
       while (this.panes.length < n) this.panes.push(spare.shift() ?? null);
     } else {
       // Drop empty panes first, then the last ones.
@@ -209,6 +249,87 @@ export class SessionHub implements vscode.Disposable {
     this.focusedPane = pane;
     this.followSeq++;
     this.changed();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Panes per project (setting chat.panesPerProject)
+
+  private get perProject(): boolean {
+    return vscode.workspace.getConfiguration('claudeProjects').get<boolean>(PANES_PER_PROJECT_SETTING, false);
+  }
+
+  /**
+   * Puts a project's panes on screen, as it left them (chats closed since then
+   * leave their pane empty). A project seen for the first time gets one pane
+   * with its latest chat. The caller pushes the change.
+   */
+  private switchTo(repoId: string): void {
+    if (repoId === this.activeRepo) return;
+    if (this.activeRepo) this.layouts.set(this.activeRepo, { panes: [...this.panes], focusedPane: this.focusedPane });
+    const saved = this.layouts.get(repoId);
+    this.layouts.delete(repoId);
+    this.activeRepo = repoId;
+    if (saved) {
+      const panes = saved.panes.slice(0, MAX_PANES).map((k) => (k && this.open.includes(k) && this.repoIdOf(k) === repoId ? k : null));
+      this.panes = panes.length ? panes : [null];
+      this.focusedPane = Math.max(0, Math.min(saved.focusedPane, this.panes.length - 1));
+    } else {
+      this.panes = [null];
+      this.focusedPane = 0;
+    }
+    this.fillEmpty();
+    this.followSeq++;
+  }
+
+  /**
+   * Makes the panes on screen one project's: `preferred`, else the focused
+   * chat's, else the first in the strip. Panes showing other projects' chats
+   * are dropped (at least one pane stays).
+   */
+  private adoptPanes(preferred?: string): void {
+    const focusedKey = this.panes[this.focusedPane];
+    const repo = preferred ?? (focusedKey ? this.repoIdOf(focusedKey) : undefined) ?? this.reposFor()[0]?.id;
+    this.activeRepo = repo;
+    if (!repo) return;
+    this.layouts.delete(repo);
+    const kept = this.panes.filter((k) => !k || this.repoIdOf(k) === repo);
+    this.panes = kept.length ? kept : [null];
+    const at = focusedKey ? this.panes.indexOf(focusedKey) : -1;
+    this.focusedPane = at >= 0 ? at : 0;
+    this.fillEmpty();
+    this.followSeq++;
+  }
+
+  /** When no pane shows a chat, the focused one gets the project's latest chat. */
+  private fillEmpty(): void {
+    if (!this.activeRepo || this.panes.some((k) => !!k)) return;
+    let latest: string | undefined;
+    for (const k of this.open) {
+      if (this.repoIdOf(k) !== this.activeRepo) continue;
+      if (!latest || (this.enteredAt.get(k) ?? 0) >= (this.enteredAt.get(latest) ?? 0)) latest = k;
+    }
+    if (latest) this.panes[this.focusedPane] = latest;
+  }
+
+  /**
+   * Turned on: the panes on screen become the focused chat's project's.
+   * Turned off: they stay as they are; the other projects' panes are forgotten.
+   */
+  private onPanesPerProjectChanged(): void {
+    this.layouts.clear();
+    this.activeRepo = undefined;
+    if (this.perProject) this.adoptPanes();
+    this.followSeq++;
+    this.changed();
+  }
+
+  private repoIdOf(key: string): string | undefined {
+    const s = this.deps.sessions.get(key);
+    return s ? this.repoOf(s.cwd).id : undefined;
+  }
+
+  private hasChats(repoId: string): boolean {
+    return this.open.some((k) => this.repoIdOf(k) === repoId);
   }
 
   // ---------------------------------------------------------------------------
@@ -278,6 +399,18 @@ export class SessionHub implements vscode.Disposable {
     this.panes = restoredPanes.length ? restoredPanes : [null];
     for (const k of current) if (!this.panes.includes(k)) this.panes[this.focusedPane] = k;
     this.focusedPane = Math.max(0, Math.min(saved?.focusedPane ?? 0, this.panes.length - 1));
+    if (this.perProject) {
+      // The panes on screen were the active project's; the others come back as saved.
+      const shown = this.activeRepo && this.hasChats(this.activeRepo) ? this.activeRepo : undefined;
+      this.layouts.clear();
+      for (const [id, layout] of Object.entries(saved?.projectPanes ?? {})) {
+        const panes = layout.panes.slice(0, MAX_PANES).map((k) => (k ? keyMap.get(k) ?? null : null));
+        this.layouts.set(id, { panes: panes.length ? panes : [null], focusedPane: layout.focusedPane });
+      }
+      for (const id of [...this.layouts.keys()]) if (!this.hasChats(id)) this.layouts.delete(id);
+      this.activeRepo = undefined;
+      this.adoptPanes(shown ?? (saved?.activeRepo && this.hasChats(saved.activeRepo) ? saved.activeRepo : undefined));
+    }
     this.followSeq++;
     this._onDidChange.fire();
     this.attach(panel);
@@ -292,6 +425,8 @@ export class SessionHub implements vscode.Disposable {
     this.open = [];
     this.panes = [null];
     this.focusedPane = 0;
+    this.activeRepo = undefined;
+    this.layouts.clear();
     this.syncBridges();
     this._onDidChange.fire();
   }
@@ -332,6 +467,12 @@ export class SessionHub implements vscode.Disposable {
         }
         case 'focus-pane':
           this.focusPane(m.pane);
+          break;
+        case 'select-repo':
+          if (this.perProject && m.repoId !== this.activeRepo && this.hasChats(m.repoId)) {
+            this.switchTo(m.repoId);
+            this.changed();
+          } else this.pushState();
           break;
         case 'set-pane-count':
           this.setPaneCount(m.count);
@@ -569,13 +710,23 @@ export class SessionHub implements vscode.Disposable {
       const fork = s.unstartedForkSource;
       persisted.push({ key, sessionId: s.sessionId, cwd: s.cwd, title: s.title, isNew: s.isNew && !fork ? true : undefined, forkFrom: fork ? { ...fork } : undefined, enteredAt: this.enteredAt.get(key) });
     }
+    const persist: HubPersisted = { sessions: persisted, panes: [...this.panes], focusedPane: this.focusedPane, repoOrder: [...this.repoOrder] };
+    const perProject = this.perProject;
+    if (perProject) {
+      const projectPanes: Record<string, HubProjectPanes> = {};
+      for (const [id, layout] of this.layouts) projectPanes[id] = { panes: [...layout.panes], focusedPane: layout.focusedPane };
+      if (this.activeRepo) projectPanes[this.activeRepo] = { panes: [...this.panes], focusedPane: this.focusedPane };
+      persist.projectPanes = projectPanes;
+      persist.activeRepo = this.activeRepo;
+    }
     return {
       repos: this.reposFor(),
       sessions,
       panes: [...this.panes],
       focusedPane: this.focusedPane,
       followSeq: this.followSeq,
-      persist: { sessions: persisted, panes: [...this.panes], focusedPane: this.focusedPane, repoOrder: [...this.repoOrder] },
+      ...(perProject ? { activeRepo: this.activeRepo } : {}),
+      persist,
     };
   }
 

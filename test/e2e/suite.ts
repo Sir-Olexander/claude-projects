@@ -642,6 +642,81 @@ export async function run(): Promise<void> {
     for (const s of [e1, e2, e3]) api.panels.closeTab(s.key);
   });
 
+  await check('hub: panes per project: each project keeps its own panes', async () => {
+    const cfg = () => vscode.workspace.getConfiguration('claudeProjects');
+    const snap = () => api.hub.snapshot;
+    assert.ok(!('activeRepo' in snap()), 'no activeRepo while the setting is off');
+    assert.equal(snap().persist.projectPanes, undefined, 'no saved per-project panes while off');
+    const a = [await api.panels.newSession(repo), await api.panels.newSession(repo), await api.panels.newSession(repo)];
+    const b = [await api.panels.newSession(process.env.CP_E2E_REPO2!), await api.panels.newSession(process.env.CP_E2E_REPO2!)];
+    const repoOfKey = (k: string) => snap().sessions.find((x) => x.key === k)?.repoId;
+    const other = repoOfKey(b[0].key)!;
+    assert.notEqual(other, project.id, 'two projects');
+    const onlyMine = (what: string) => {
+      const s = snap();
+      assert.ok(s.panes.every((k) => !k || repoOfKey(k) === s.activeRepo), `${what}: panes only hold the active project's chats (${JSON.stringify(s.panes)})`);
+    };
+    await postToHub({ type: 'set-pane-count', count: 1 });
+    assert.deepEqual(snap().panes, [b[1].key], 'the last opened chat is on screen');
+    await cfg().update('chat.panesPerProject', true, vscode.ConfigurationTarget.Global);
+    try {
+      // Turning it on: the focused chat's project is on screen.
+      await waitFor('setting on', () => snap().activeRepo === other);
+      onlyMine('turned on');
+      // Project B: 2 panes, the spare one filled with B's other chat only.
+      await postToHub({ type: 'set-pane-count', count: 2 });
+      assert.deepEqual(snap().panes, [b[1].key, b[0].key], 'B: two panes of its own chats');
+      // Project A, first time: one pane with its latest chat; then 3 panes.
+      await postToHub({ type: 'select-repo', repoId: project.id });
+      assert.equal(snap().activeRepo, project.id);
+      assert.deepEqual(snap().panes, [a[2].key], 'A starts with its latest chat');
+      await postToHub({ type: 'set-pane-count', count: 3 });
+      onlyMine('A with 3 panes');
+      await postToHub({ type: 'show', key: a[0].key, pane: 1 });
+      await postToHub({ type: 'show', key: a[1].key, pane: 2 });
+      const layoutA = [a[2].key, a[0].key, a[1].key];
+      assert.deepEqual(snap().panes, layoutA);
+      assert.equal(snap().focusedPane, 2);
+      // Showing a chat of B brings back B's panes as left.
+      api.hub.show(b[0]);
+      assert.equal(snap().activeRepo, other);
+      assert.deepEqual(snap().panes, [b[1].key, b[0].key], 'B restored');
+      assert.equal(snap().focusedPane, 1, 'the shown chat is focused');
+      // Picking A in the strip brings back A's 3 panes.
+      await postToHub({ type: 'select-repo', repoId: project.id });
+      assert.deepEqual(snap().panes, layoutA, 'A restored');
+      assert.equal(snap().focusedPane, 2, "A's focused pane restored");
+      await postToHub({ type: 'select-repo', repoId: 'no-such-project' });
+      assert.equal(snap().activeRepo, project.id, 'unknown project ignored');
+      // Saved for a reload.
+      assert.equal(snap().persist.activeRepo, project.id);
+      assert.deepEqual(snap().persist.projectPanes?.[project.id]?.panes, layoutA);
+      assert.deepEqual(snap().persist.projectPanes?.[other]?.panes, [b[1].key, b[0].key]);
+      // Closing a chat takes it out of its project's saved panes.
+      await postToHub({ type: 'close-sessions', keys: [b[0].key] });
+      assert.deepEqual(snap().persist.projectPanes?.[other]?.panes, [b[1].key, null], 'closed chat left B');
+      await postToHub({ type: 'select-repo', repoId: other });
+      assert.deepEqual(snap().panes, [b[1].key, null]);
+      // Closing B's last chat: B leaves the strip and A comes back.
+      await postToHub({ type: 'close-sessions', keys: [b[1].key] });
+      assert.equal(snap().activeRepo, project.id, 'next project on screen');
+      assert.deepEqual(snap().panes, layoutA);
+      assert.equal(snap().persist.projectPanes?.[other], undefined, "B's panes forgotten");
+      await postToHub({ type: 'close-sessions', keys: [a[0].key] });
+      assert.deepEqual(snap().panes, [a[2].key, null, a[1].key], 'closed chat leaves its pane empty');
+      onlyMine('after closing');
+    } finally {
+      await cfg().update('chat.panesPerProject', undefined, vscode.ConfigurationTarget.Global);
+    }
+    // Turning it off keeps the panes on screen and drops the rest.
+    await waitFor('setting off', () => !('activeRepo' in snap()));
+    assert.deepEqual(snap().panes, [a[2].key, null, a[1].key], 'panes kept when turned off');
+    assert.equal(snap().persist.projectPanes, undefined);
+    assert.equal(snap().persist.activeRepo, undefined);
+    for (const s of [...a, ...b]) api.panels.closeTab(s.key);
+    await postToHub({ type: 'set-pane-count', count: 1 });
+  });
+
   await check('Projects view: status first, then latest activity; opening a session to read it does not move it', async () => {
     const { mkdirSync, writeFileSync: write, utimesSync } = await import('node:fs');
     const enc = repo.replace(/[^a-zA-Z0-9]/g, '-');
