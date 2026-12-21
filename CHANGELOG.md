@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.0 (2026-12-21)
+
 ### Added
 
 - **Panes per project** (optional, off by default): turn on `claudeProjects.chat.panesPerProject` and each project in Claude Chats keeps its own panes. Picking a project in the strip shows only its chats, 1 to 3 side by side, as you left them.
