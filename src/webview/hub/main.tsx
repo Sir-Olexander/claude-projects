@@ -422,13 +422,24 @@ function App() {
   const repoById = useMemo(() => new Map(repos.map((r) => [r.id, r])), [repos]);
   const byKey = useMemo(() => new Map(sessions.map((s) => [s.key, s])), [sessions]);
 
+  // Each project has its own panes (setting chat.panesPerProject): the strip shows the project on screen.
+  const activeRepo = state?.activeRepo;
+  const perProject = activeRepo !== undefined;
+
   // The strip follows the focused pane's project when the extension asks (a session was shown, a pane focused).
   useEffect(() => {
     if (!state) return;
     const key = state.panes[state.focusedPane];
-    const repo = key ? byKey.get(key)?.repoId : undefined;
+    const repo = state.activeRepo ?? (key ? byKey.get(key)?.repoId : undefined);
     if (repo) setSelectedRepo(repo);
-  }, [state?.followSeq]);
+  }, [state?.followSeq, state?.activeRepo]);
+
+  /** Picks a project in the strip; with panes per project, its panes come on screen too. */
+  const pickRepo = (id: string) => {
+    setFilter('');
+    setSelectedRepo(id);
+    if (perProject && id !== activeRepo) post({ type: 'select-repo', repoId: id });
+  };
 
   // Keep a valid selection.
   const selected = selectedRepo && repoById.has(selectedRepo) ? selectedRepo : repos[0]?.id;
@@ -471,8 +482,7 @@ function App() {
         const repo = repos[n];
         if (!repo) return;
         e.preventDefault();
-        setFilter('');
-        setSelectedRepo(repo.id);
+        pickRepo(repo.id);
         return;
       }
       const t = e.target as HTMLElement | null;
@@ -484,7 +494,7 @@ function App() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [repos, row2]);
+  }, [repos, row2, perProject, activeRepo]);
 
   const selRepo = selected ? repoById.get(selected) : undefined;
   const trashedHere = selRepo ? sessions.filter((s) => s.repoId === selRepo.id && s.flag === 'trash') : [];
@@ -492,19 +502,21 @@ function App() {
   const sessionMenu = (e: MouseEvent, s: HubSessionView) => {
     e.preventDefault();
     const inPane = panes.indexOf(s.key);
+    // With panes per project, another project's chat goes to that project's panes, not these.
+    const elsewhere = perProject && s.repoId !== activeRepo;
     const items: MenuItem[] = [
       { label: 'Flag', heading: true },
       ...SESSION_FLAGS.map((f) => ({ label: FLAG_INFO[f].label, icon: FLAG_INFO[f].icon, checked: s.flag === f, run: () => setFlag(s.key, s.flag === f ? undefined : f) })),
       ...(s.flag ? [{ label: 'Clear flag', icon: 'close', run: () => setFlag(s.key, undefined) }] : []),
       { label: '', separator: true },
-      ...panes.map((k, i) => ({
+      ...(elsewhere ? [{ label: 'Show', icon: 'layout', run: () => show(s.key) }] : panes.map((k, i) => ({
         label: panes.length > 1 ? `Show in pane ${PANE_LETTERS[i]}` : 'Show',
         icon: 'layout',
         disabled: inPane === i,
         hint: k && k !== s.key ? byKey.get(k)?.title : undefined,
         run: () => show(s.key, i),
-      })),
-      ...(panes.length < MAX_PANES
+      }))),
+      ...(!elsewhere && panes.length < MAX_PANES
         ? [
             {
               label: 'Show in a new pane',
@@ -556,6 +568,8 @@ function App() {
   }
 
   const selColor = selRepo && !q ? `var(--repo-${selRepo.color})` : 'var(--repo-none)';
+  // Chats an empty pane offers: those not on screen (with panes per project, only the project's own).
+  const paneOthers = sessions.filter((x) => !panes.includes(x.key) && (!perProject || x.repoId === activeRepo));
 
   return (
     <div class="hub">
@@ -583,10 +597,7 @@ function App() {
                     class={`rtab${isSel ? ' is-selected' : ''}${dim ? ' is-dim' : ''}${repoDnd.cls(r.id)}`}
                     style={{ '--c': `var(--repo-${r.color})` }}
                     title={`${r.name}\n${here.length} open · ${needs} need you · ${running} running\nDouble-click: open the chat you were last in${i < 9 ? `\nAlt+${i + 1}` : ''}`}
-                    onClick={repoDnd.click(() => {
-                      setFilter('');
-                      setSelectedRepo(r.id);
-                    })}
+                    onClick={repoDnd.click(() => pickRepo(r.id))}
                     onDblClick={(e) => {
                       if ((e.target as HTMLElement).closest('.tab-close')) return;
                       // Opens the project's chat you last opened or worked in.
@@ -596,8 +607,7 @@ function App() {
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        setFilter('');
-                        setSelectedRepo(r.id);
+                        pickRepo(r.id);
                       }
                     }}
                     onContextMenu={(e) => {
@@ -784,8 +794,9 @@ function App() {
                 <EmptyPane
                   index={i}
                   paneCount={panes.length}
-                  waiting={sessions.filter((x) => !panes.includes(x.key) && (needsYou(x) || x.attention === 'done'))}
-                  others={sessions.filter((x) => !panes.includes(x.key))}
+                  noChats={sessions.length === 0}
+                  waiting={paneOthers.filter((x) => needsYou(x) || x.attention === 'done')}
+                  others={paneOthers}
                   repoById={repoById}
                   onShow={(k) => show(k, i)}
                 />
@@ -802,6 +813,7 @@ function App() {
 function EmptyPane({
   index,
   paneCount,
+  noChats,
   waiting,
   others,
   repoById,
@@ -809,6 +821,8 @@ function EmptyPane({
 }: {
   index: number;
   paneCount: number;
+  /** The hub has no chats open at all. */
+  noChats: boolean;
   waiting: HubSessionView[];
   others: HubSessionView[];
   repoById: Map<string, HubRepoView>;
@@ -818,7 +832,7 @@ function EmptyPane({
   return (
     <div class="pane-empty">
       <Icon name="comment-discussion" class="pane-empty-icon" />
-      {others.length === 0 && paneCount === 1 ? (
+      {noChats && paneCount === 1 ? (
         <>
           <div class="pane-empty-title">No chats open</div>
           <div class="pane-empty-text">Open a session from the Projects view, or start a new one. Open chats line up in the strip above, grouped by project.</div>
