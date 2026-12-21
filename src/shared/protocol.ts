@@ -733,6 +733,17 @@ export interface HubPersisted {
   focusedPane: number;
   /** Project ids in the order of their tabs in the strip. */
   repoOrder?: string[];
+  /** Panes per project (setting chat.panesPerProject): each project's own panes, by project id. */
+  projectPanes?: Record<string, HubProjectPanes>;
+  /** Panes per project: the project whose panes are on screen. */
+  activeRepo?: string;
+}
+
+/** One project's panes, when each project has its own (setting chat.panesPerProject). */
+export interface HubProjectPanes {
+  /** Session key in each pane (1 to 3 panes); null for an empty pane. */
+  panes: (string | null)[];
+  focusedPane: number;
 }
 
 export interface HubState {
@@ -744,6 +755,12 @@ export interface HubState {
   focusedPane: number;
   /** Bumped when the extension wants the strip to show the focused pane's project. */
   followSeq: number;
+  /**
+   * Set only when each project has its own panes (setting chat.panesPerProject):
+   * the project whose panes are on screen. The strip shows it, and picking another
+   * project sends `select-repo` so the extension swaps the panes.
+   */
+  activeRepo?: string;
   /** Saved in the webview state; handed back to the extension when VS Code restores the tab. */
   persist: HubPersisted;
 }
@@ -759,6 +776,8 @@ export type HubToExtMessage =
   /** Show a session in a pane (the focused one when `pane` is missing). */
   | { type: 'show'; key: string; pane?: number }
   | { type: 'focus-pane'; pane: number }
+  /** Picked a project in the strip (sent only when each project has its own panes). */
+  | { type: 'select-repo'; repoId: string }
   | { type: 'set-pane-count'; count: number }
   | { type: 'close-pane'; pane: number }
   /** Take sessions off the strip (their chats close). */
