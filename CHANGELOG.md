@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.1.0 (2026-12-21)
+
 ### Added
 
 - **Side questions**: type `/btw <question>` to ask Claude about the conversation in a panel beside the chat, without adding the question or answer to it. Follow-ups go in the panel's own box. Esc closes the panel, and a button in the chat header brings it back.
