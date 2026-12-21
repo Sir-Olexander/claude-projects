@@ -16,6 +16,7 @@ Chats keep their place when you switch between them (Main is pinned first); drag
 
   ![Right-clicking a chat in the strip: flags, showing it in a pane, popping it out](docs/images/flags.png)
 
+- **Panes per project** (optional): set `claudeProjects.chat.panesPerProject` to `true` and each project keeps its own panes. Picking a project in the strip shows only that project's chats, in the panes you left them in. Project A can have three chats side by side while project B has two. When it's off (the default), the panes stay as they are when you switch projects.
 - **Pop out**: a chat's `…` menu (or right-click in the strip) moves it to a tab of its own; the button in that tab's header moves it back. To always use one tab per chat, set `claudeProjects.chat.openIn` to `tab`.
 - **What's new**: *Claude Projects: What's New* (in the Projects view's `…` menu) shows what changed in each version.
 
@@ -114,6 +115,7 @@ Windows differences:
 | `claudeProjects.chat.globalEnvFile` | `~/.claude-projects/.env` | The shared `.env` file for chats. |
 | `claudeProjects.chat.allowBypassPermissions` | `false` | Offer "Bypass permissions" in the mode picker. |
 | `claudeProjects.chat.openIn` | `hub` | Where Open here chats open: `hub` (Claude Chats) or `tab` (one tab each). |
+| `claudeProjects.chat.panesPerProject` | `false` | In Claude Chats, give each project its own panes (1 to 3), shown when you pick the project in the strip. |
 | `claudeProjects.chat.iconOnlyTabs` | `false` | Show chat tabs as just their icon and a number, without the session name. |
 | `claudeProjects.chat.showYoloAutoMode` | `true` | Offer "Yolo auto" in the mode picker (turn off to hide it). |
 | `claudeProjects.chat.showThinking` | `true` | Show Claude's thinking summaries. |
